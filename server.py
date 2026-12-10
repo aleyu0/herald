@@ -60,8 +60,11 @@ from dedup import check_duplicate, compute_phash
 
 load_dotenv()
 
-DEFAULT_MODEL = "api-gemma-4-26b"
-CLASSIFICATION_MODEL = "api-llama-4-scout"
+# Models are chosen server-side only (never from client input) so a public demo
+# can't be pointed at a more expensive model. Names use Cloudflare AI Gateway's
+# "<provider>/<model>" format and are overridable via env.
+DEFAULT_MODEL = os.getenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
+CLASSIFICATION_MODEL = os.getenv("LLM_CLASSIFY_MODEL", DEFAULT_MODEL)
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 PACIFIC_TZID = "America/Los_Angeles"
 ALLOWED_EVENT_FIELDS = set(EVENT_FIELDS)
@@ -477,9 +480,9 @@ async def scan_event(
     user: CurrentUser,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    model: str = Form(DEFAULT_MODEL),
 ) -> dict:
     uid = user_id_from(user)
+    model = DEFAULT_MODEL
 
     allowed, used, limit = check_scan_limit(uid)
     if not allowed:
@@ -571,7 +574,7 @@ def create_event(
             verdict, best_match = check_duplicate(confirmed_event, candidates)
             if verdict == "llm":
                 is_dup = llm_compare_events(
-                    confirmed_event, best_match, payload.model or DEFAULT_MODEL # type: ignore
+                    confirmed_event, best_match, DEFAULT_MODEL
                 )
                 if is_dup:
                     verdict = "block"
@@ -594,7 +597,7 @@ def create_event(
         payload.correction_hints,
         uid,
     )
-    correction_model = payload.model or DEFAULT_MODEL
+    correction_model = DEFAULT_MODEL
     for correction in corrections:
         background_tasks.add_task(
             enrich_correction_hint_in_background,
@@ -761,7 +764,7 @@ class ClassifyTagsRequest(BaseModel):
 @app.post("/api/events/classify-tags")
 def classify_tags_endpoint(payload: ClassifyTagsRequest, user: OptionalUser) -> dict:
     event = payload.model_dump()
-    tags = classify_tags(event, "api-mistral-small-3.2-2506")
+    tags = classify_tags(event, CLASSIFICATION_MODEL)
     return {"tags": tags}
 
 

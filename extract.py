@@ -245,6 +245,7 @@ def extract_event_with_raw(
 
     response = client.chat.completions.create(
         model=model,
+        max_tokens=1024,  # Anthropic requires an explicit cap
         messages=[
             {"role": "system", "content": system_prompt},
             {
@@ -487,7 +488,7 @@ def llm_compare_events(extracted: dict, candidate: dict, model: str) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Extract event data from a poster image.")
     parser.add_argument("--file", help="Path to the input image.")
-    parser.add_argument("--model", default="api-llama-4-scout", help="Model name to use.")
+    parser.add_argument("--model", default="anthropic/claude-haiku-5-5", help="Model name to use.")
     parser.add_argument("--eval", action="store_true", help="Run evaluation mode.")
     parser.add_argument("--dataset", help="Path to the eval dataset.")
     parser.add_argument("--ids", nargs="*", type=int, help="Optional subset of eval ids.")
