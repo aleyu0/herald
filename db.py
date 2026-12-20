@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+from uuid import uuid4
 from dotenv import load_dotenv
 from supabase import create_client, Client
 
@@ -13,6 +16,14 @@ load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 UPLOADS_DIR = PROJECT_ROOT / "uploads"
+
+# Public events' flyers live in a public bucket. Everything else (private events
+# and scans that haven't been saved yet) lives in a private bucket and is only
+# reachable through short-lived signed URLs.
+PUBLIC_BUCKET = "flyers"
+PRIVATE_BUCKET = "flyers-private"
+SIGNED_URL_SECONDS = 60 * 60
+DRAFT_MAX_AGE = timedelta(hours=24)
 
 EVENT_FIELDS = [
     "title",
@@ -54,6 +65,100 @@ def init_db() -> None:
     """Initialize uploads directory and validate Supabase connection. Schema lives in Supabase."""
     UPLOADS_DIR.mkdir(exist_ok=True)
     get_client()
+
+
+# ----------------------------------------------------------------------------
+# Flyer images
+# ----------------------------------------------------------------------------
+# events.image_path holds a full public URL for public events, and
+# "flyers-private/<path>" for private ones.
+
+def image_location(image_path: str) -> tuple[str, str]:
+    """Return the (bucket, path) an events.image_path value points at."""
+    if image_path.startswith(("http://", "https://")):
+        return PUBLIC_BUCKET, urlparse(image_path).path.split("/")[-1]
+    bucket, _, path = image_path.partition("/")
+    return bucket, path
+
+
+def remove_image(image_path: str | None) -> None:
+    """Best-effort delete of a stored flyer image."""
+    if not image_path:
+        return
+    bucket, path = image_location(image_path)
+    try:
+        get_client().storage.from_(bucket).remove([path])
+    except Exception as e:
+        print(f"Failed to delete image from storage: {e}")
+
+
+def save_draft_image(data: bytes, user_id: str) -> tuple[str, str]:
+    """Store a scanned image privately. Returns (image_path, signed_url)."""
+    path = f"drafts/{user_id}_{uuid4().hex}.png"
+    bucket = get_client().storage.from_(PRIVATE_BUCKET)
+    bucket.upload(path=path, file=data, file_options={"content-type": "image/png"})
+    return f"{PRIVATE_BUCKET}/{path}", bucket.create_signed_url(path, SIGNED_URL_SECONDS)["signedURL"]
+
+
+def draft_path_from_url(url: str, user_id: str) -> str | None:
+    """Map the signed URL returned by a scan back to the user's own draft."""
+    name = urlparse(url).path.split("/")[-1]
+    if not re.fullmatch(re.escape(user_id) + r"_[0-9a-f]{32}\.png", name):
+        return None
+    return f"{PRIVATE_BUCKET}/drafts/{name}"
+
+
+def publish_draft_image(draft_path: str, is_public: bool) -> str:
+    """Copy a draft to its permanent home and return the new image_path."""
+    storage = get_client().storage
+    data = storage.from_(PRIVATE_BUCKET).download(image_location(draft_path)[1])
+    name = f"{uuid4().hex}.png"
+    options: Any = {"content-type": "image/png"}
+    if is_public:
+        storage.from_(PUBLIC_BUCKET).upload(path=name, file=data, file_options=options)
+        return storage.from_(PUBLIC_BUCKET).get_public_url(name)
+    storage.from_(PRIVATE_BUCKET).upload(path=f"events/{name}", file=data, file_options=options)
+    return f"{PRIVATE_BUCKET}/events/{name}"
+
+
+def purge_old_drafts() -> int:
+    """Delete scanned images that were never saved as an event."""
+    bucket = get_client().storage.from_(PRIVATE_BUCKET)
+    cutoff = datetime.now(timezone.utc) - DRAFT_MAX_AGE
+    count = 0
+    for _ in range(50):
+        files = bucket.list("drafts", {"limit": 100, "sortBy": {"column": "created_at", "order": "asc"}})
+        expired = [
+            f"drafts/{f['name']}" for f in files
+            if f.get("created_at") and datetime.fromisoformat(f["created_at"]) < cutoff
+        ]
+        if not expired:
+            break
+        bucket.remove(expired)
+        count += len(expired)
+    return count
+
+
+def with_image_urls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace private events' image paths with short-lived signed URLs."""
+    result = [dict(e) for e in events]
+    by_bucket: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    for event in result:
+        if event.get("image_path") and not event.get("is_public"):
+            bucket, path = image_location(event["image_path"])
+            event["image_path"] = None
+            by_bucket.setdefault(bucket, []).append((event, path))
+    for bucket, items in by_bucket.items():
+        try:
+            signed = get_client().storage.from_(bucket).create_signed_urls(
+                [path for _, path in items], SIGNED_URL_SECONDS
+            )
+            urls = {s["path"]: s["signedURL"] for s in signed if not s.get("error")}
+            for event, path in items:
+                event["image_path"] = urls.get(path)
+        except Exception as e:
+            print(f"Failed to sign image URLs: {e}")
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -114,6 +219,11 @@ def get_event(event_id: int) -> dict[str, Any] | None:
         .execute()
     )
     return response.data[0] if response.data else None # type: ignore
+
+
+def can_view_event(event: dict[str, Any], user_id: str | None) -> bool:
+    """Public events are visible to everyone; private ones only to their owner."""
+    return bool(event.get("is_public")) or (user_id is not None and event.get("user_id") == user_id)
 
 
 def list_events(user_id: str | None = None) -> list[dict[str, Any]]:
@@ -196,7 +306,8 @@ def list_deleted_events(user_id: str) -> list[dict[str, Any]]:
 def update_event_fields(event_id: int, updates: dict[str, Any], user_id: str) -> dict[str, Any] | None:
     """Apply a partial field update to a user's event and return the updated row."""
     if not updates:
-        return get_event(event_id)
+        event = get_event(event_id)
+        return event if event and event.get("user_id") == user_id else None
     response = (
         get_client().table("events")
         .update(updates)
@@ -248,28 +359,16 @@ def hard_delete_event(event_id: int, user_id: str) -> bool:
     )
     if not response.data:
         return False
-    image_path = row.get("image_path")
-    if image_path:
-        filename = image_path.split("/")[-1]
-        try:
-            get_client().storage.from_("flyers").remove([filename])
-        except Exception as e:
-            print(f"Failed to delete image from storage: {e}")
+    remove_image(row.get("image_path"))
     return True
 
 
 def delete_event_image(event_id: int, user_id: str) -> bool:
     """Delete an event's image from Supabase Storage and clear the stored path."""
     row = get_event(event_id)
-    if row is None:
+    if row is None or row.get("user_id") != user_id:
         return False
-    image_path = row.get("image_path")
-    if image_path:
-        filename = image_path.split("/")[-1]
-        try:
-            get_client().storage.from_("flyers").remove([filename])
-        except Exception as e:
-            print(f"Failed to delete image from storage: {e}")
+    remove_image(row.get("image_path"))
     response = (
         get_client().table("events")
         .update({"image_path": None})
@@ -299,13 +398,7 @@ def purge_old_deleted_events() -> int:
             .execute()
         )
         if del_response.data:
-            image_path = row.get("image_path") # type: ignore
-            if image_path:
-                filename = image_path.split("/")[-1] # type: ignore
-                try:
-                    get_client().storage.from_("flyers").remove([filename])
-                except Exception as e:
-                    print(f"Failed to delete purged image from storage: {e}")
+            remove_image(row.get("image_path")) # type: ignore
             count += 1
     return count
 
@@ -323,7 +416,7 @@ def search_events(query: str, user_id: str | None = None) -> list[dict[str, Any]
             .execute()
         )
         for row in response.data:
-            if row.get("is_public") or row.get("user_id") == user_id: # type: ignore
+            if can_view_event(row, user_id): # type: ignore
                 results[row["id"]] = row # type: ignore
     return list(results.values())
 
@@ -519,7 +612,7 @@ def get_interested_events(user_id: str) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for row in response.data:
         event = get_event(row["event_id"])  # type: ignore
-        if event is not None:
+        if event is not None and can_view_event(event, user_id):
             events.append(event)
     events.sort(key=lambda e: e.get("date_resolved") or "")
     return events

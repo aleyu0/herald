@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -23,8 +24,10 @@ from db import (
     add_followed_organizer,
     add_followed_tag,
     add_interest,
+    can_view_event,
     check_scan_limit,
     delete_event_image,
+    draft_path_from_url,
     get_client,
     get_event,
     get_follows,
@@ -42,18 +45,23 @@ from db import (
     list_following_events,
     list_past_events,
     mark_corrections_summarized,
+    publish_draft_image,
     purge_old_deleted_events,
+    purge_old_drafts,
+    remove_image,
     remove_followed_organizer,
     remove_followed_tag,
     remove_interest,
     restore_event,
+    save_draft_image,
     search_events,
     soft_delete_event,
     upsert_correction_summary,
     update_correction_hint,
     update_event_fields,
     find_event_by_phash,
-    list_events_by_date
+    list_events_by_date,
+    with_image_urls,
 )
 from extract import classify_tags, extract_event_with_raw, process_correction_hint, summarize_corrections, llm_compare_events
 from dedup import check_duplicate, compute_phash
@@ -127,11 +135,22 @@ def user_id_from(payload: dict) -> str:
 # App setup
 # ---------------------------------------------------------------------------
 
+async def purge_drafts_hourly() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(purge_old_drafts)
+        except Exception as exc:
+            print(f"Failed to purge unsaved scans: {exc}")
+        await asyncio.sleep(60 * 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     purge_old_deleted_events()
+    purge_task = asyncio.create_task(purge_drafts_hourly())
     yield
+    purge_task.cancel()
 
 
 app = FastAPI(title="Herald", lifespan=lifespan)
@@ -211,14 +230,9 @@ def normalize_upload_suffix(filename: str | None, content_type: str | None) -> s
     return content_type_map.get(content_type or "", ".png")
 
 
-def save_uploaded_file(upload: UploadFile) -> tuple[Path, str]:
-    """Convert upload to PNG, save locally for extraction, upload to Supabase Storage.
-
-    Returns (absolute_local_path, public_url). Caller must delete the local file.
-    """
-
-    filename = f"{uuid4().hex}.png"
-    absolute_path = UPLOADS_DIR / filename
+def save_uploaded_file(upload: UploadFile) -> Path:
+    """Convert an upload to PNG on local disk. Caller must delete the file."""
+    absolute_path = UPLOADS_DIR / f"{uuid4().hex}.png"
 
     with Image.open(upload.file) as img:
         if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
@@ -227,17 +241,7 @@ def save_uploaded_file(upload: UploadFile) -> tuple[Path, str]:
             background.save(absolute_path, format="PNG")
         else:
             img.convert("RGB").save(absolute_path, format="PNG")
-
-    with open(absolute_path, "rb") as f:
-        data = f.read()
-
-    get_client().storage.from_("flyers").upload(
-        path=filename,
-        file=data,
-        file_options={"content-type": "image/png"},
-    )
-    public_url = get_client().storage.from_("flyers").get_public_url(filename)
-    return absolute_path, public_url
+    return absolute_path
 
 
 # ---------------------------------------------------------------------------
@@ -491,45 +495,36 @@ def scan_event(
             detail=f"Monthly scan limit reached ({used}/{limit}). Limit resets on the 1st of next month.",
         )
 
-    absolute_image_path, image_public_url = save_uploaded_file(file)
+    absolute_image_path = save_uploaded_file(file)
     file.file.close()
 
-    image_hash = compute_phash(absolute_image_path)
-    phash_match = find_event_by_phash(image_hash)
-    if phash_match:
-        absolute_image_path.unlink(missing_ok=True)
-        try:
-            get_client().storage.from_("flyers").remove([absolute_image_path.name])
-        except Exception as e:
-            print(f"Failed to remove duplicate image from storage: {e}")
-        raise HTTPException(
-            status_code=409,
-            detail={"reason": "duplicate", "match": phash_match},
-        )
-
-    correction_summaries = list_correction_summaries()
-    corrections = [] if correction_summaries else list_corrections(uid)
-
+    draft_path = None
     try:
+        image_hash = compute_phash(absolute_image_path)
+        phash_match = find_event_by_phash(image_hash)
+        if phash_match:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": "duplicate", "match": phash_match},
+            )
+
+        draft_path, draft_url = save_draft_image(absolute_image_path.read_bytes(), uid)
+
+        correction_summaries = list_correction_summaries()
+        corrections = [] if correction_summaries else list_corrections(uid)
         preview, raw_llm_output, is_event, prompt_tokens, completion_tokens = extract_event_with_raw(
             str(absolute_image_path),
             model,
             corrections,
             correction_summaries=correction_summaries or None,
         )
+        if not is_event:
+            raise HTTPException(status_code=422, detail="Image does not appear to be an event flyer.")
     except Exception:
-        absolute_image_path.unlink(missing_ok=True)
+        remove_image(draft_path)
         raise
-
-    if not is_event:
+    finally:
         absolute_image_path.unlink(missing_ok=True)
-        try:
-            get_client().storage.from_("flyers").remove([absolute_image_path.name])
-        except Exception as e:
-            print(f"Failed to remove rejected image from storage: {e}")
-        raise HTTPException(status_code=422, detail="Image does not appear to be an event flyer.")
-
-    absolute_image_path.unlink(missing_ok=True)
 
     try:
         preview["tags"] = classify_tags(preview, CLASSIFICATION_MODEL)
@@ -547,7 +542,7 @@ def scan_event(
     )
 
     return {
-        "image_path": image_public_url,
+        "image_path": draft_url,
         "image_hash": image_hash,
         "raw_llm_output": raw_llm_output,
         "preview": preview,
@@ -584,19 +579,41 @@ def create_event(
                     detail={"reason": "duplicate", "match": best_match},
                 )
 
-    saved_event = insert_event_to_db(confirmed_event, payload, uid)
+    # Only accept an image this user scanned, never an arbitrary URL.
+    draft_path = image_path = None
+    if payload.image_path:
+        draft_path = draft_path_from_url(payload.image_path, uid)
+        if draft_path is None:
+            raise HTTPException(status_code=400, detail="Unknown image. Please scan the flyer again.")
+        try:
+            image_path = publish_draft_image(draft_path, payload.is_public)
+        except Exception as exc:
+            print(f"Failed to publish draft image: {exc}")
+            raise HTTPException(
+                status_code=410,
+                detail="The scanned image is no longer available. Please scan the flyer again.",
+            )
+
+    try:
+        saved_event = insert_event_to_db(confirmed_event, payload, uid, image_path)
+    except Exception:
+        remove_image(image_path)
+        raise
+    remove_image(draft_path)
 
     try:
         add_interest(saved_event["id"], uid)
     except Exception as exc:
         print(f"Auto-star failed for event {saved_event['id']}: {exc}")
 
+    # Corrections feed guidance shared by all users, so edits to private events
+    # are never recorded.
     corrections = create_corrections_from_diff(
         original_extraction,
         confirmed_event,
         payload.correction_hints,
         uid,
-    )
+    ) if payload.is_public else []
     correction_model = DEFAULT_MODEL
     for correction in corrections:
         background_tasks.add_task(
@@ -613,16 +630,16 @@ def create_event(
             summarize_unsummarized_corrections_in_background,
             correction_model,
         )
-    return {"event": saved_event, "corrections": corrections}
+    return {"event": with_image_urls([saved_event])[0], "corrections": corrections}
 
 
-def insert_event_to_db(confirmed_event: dict, payload: SaveEventRequest, uid: str) -> dict:
+def insert_event_to_db(confirmed_event: dict, payload: SaveEventRequest, uid: str, image_path: str | None) -> dict:
     """Insert a new event row into Supabase."""
     from db import insert_event
     return insert_event(
         {
             **confirmed_event,
-            "image_path": payload.image_path,
+            "image_path": image_path,
             "image_hash": payload.image_hash,
             "raw_llm_output": payload.raw_llm_output,
             "is_public": payload.is_public,
@@ -634,23 +651,23 @@ def insert_event_to_db(confirmed_event: dict, payload: SaveEventRequest, uid: st
 @app.get("/api/events")
 def get_events(user: OptionalUser) -> list[dict]:
     uid = user_id_from(user) if user else None
-    return list_events(uid)
+    return with_image_urls(list_events(uid))
 
 
 @app.get("/api/events/past")
 def get_past_events(user: OptionalUser) -> list[dict]:
     uid = user_id_from(user) if user else None
-    return list_past_events(uid)
+    return with_image_urls(list_past_events(uid))
 
 
 @app.get("/api/events/deleted")
 def get_deleted_events(user: CurrentUser) -> list[dict]:
-    return list_deleted_events(user_id_from(user))
+    return with_image_urls(list_deleted_events(user_id_from(user)))
 
 
 @app.get("/api/events/interested")
 def get_interested(user: CurrentUser) -> list[dict]:
-    return get_interested_events(user_id_from(user))
+    return with_image_urls(get_interested_events(user_id_from(user)))
 
 
 @app.get("/api/events/following")
@@ -664,11 +681,11 @@ def get_event_by_id(event_id: int, user: OptionalUser) -> dict:
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
     uid = user_id_from(user) if user else None
-    if not event.get("is_public") and event.get("user_id") != uid:
+    if not can_view_event(event, uid):
         raise HTTPException(status_code=403, detail="Event is private.")
     if uid is not None:
         event["is_interested"] = is_interested(event_id, uid)
-    return event
+    return with_image_urls([event])[0]
 
 
 @app.patch("/api/events/{event_id}")
@@ -694,7 +711,7 @@ def patch_event(event_id: int, commands: list[PatchCommand], user: CurrentUser) 
     updated_event = update_event_fields(event_id, updates, uid)
     if updated_event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
-    return updated_event
+    return with_image_urls([updated_event])[0]
 
 
 @app.delete("/api/events/{event_id}")
@@ -735,7 +752,7 @@ def export_event(event_id: int, user: OptionalUser) -> Response:
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found.")
     uid = user_id_from(user) if user else None
-    if not event.get("is_public") and event.get("user_id") != uid:
+    if not can_view_event(event, uid):
         raise HTTPException(status_code=403, detail="Event is private.")
     calendar_text = build_ics(event)
     filename = f"event-{event_id}.ics"
@@ -751,7 +768,7 @@ def search_events_endpoint(q: str, user: OptionalUser) -> list[dict]:
     if not q.strip():
         return []
     uid = user_id_from(user) if user else None
-    return search_events(q.strip(), uid)
+    return with_image_urls(search_events(q.strip(), uid))
 
 
 class ClassifyTagsRequest(BaseModel):
@@ -770,8 +787,12 @@ def classify_tags_endpoint(payload: ClassifyTagsRequest, user: CurrentUser) -> d
 
 @app.post("/api/events/{event_id}/interest")
 def add_event_interest(event_id: int, user: CurrentUser) -> dict:
+    uid = user_id_from(user)
+    event = get_event(event_id)
+    if event is None or not can_view_event(event, uid):
+        raise HTTPException(status_code=404, detail="Event not found.")
     try:
-        row = add_interest(event_id, user_id_from(user))
+        row = add_interest(event_id, uid)
     except Exception as exc:
         if "duplicate" in str(exc).lower() or "unique" in str(exc).lower() or "23505" in str(exc):
             raise HTTPException(status_code=409, detail="Already interested.")

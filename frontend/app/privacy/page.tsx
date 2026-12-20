@@ -17,16 +17,15 @@ export default function PrivacyPage() {
             Your account: your name and email from Google sign-in, or your email and password if
             you sign up that way. Sign-in is handled by Supabase Auth.
           </li>
-          <li>Flyer images you upload. An image is stored when you scan it, even if you never save the event.</li>
+          <li>
+            Flyer images you upload. If you scan a flyer but don&apos;t save the event, the image is
+            deleted automatically after about a day.
+          </li>
           <li>Event details you save, whether they came from a flyer or you typed them in.</li>
-          <li>Edits you make to the extracted fields before saving.</li>
+          <li>Edits you make to the extracted fields before saving a public event.</li>
           <li>Events you star, and organizers and tags you follow.</li>
           <li>A record of each successful scan, used to apply the monthly scan limit.</li>
         </ul>
-        <p>
-          Google sign-in also asks for permission to view and edit your calendar events. Herald
-          does not currently use it to read or change your calendar.
-        </p>
       </LegalSection>
 
       <LegalSection title="How it's used">
@@ -36,9 +35,10 @@ export default function PrivacyPage() {
           and check for duplicates.
         </p>
         <p>
-          Your edits to extracted fields are used to improve future extraction. They are sent to
-          the same AI model and summarized, together with other users&apos; edits, into general
-          guidance used for everyone&apos;s scans. This includes edits to private events.
+          When you save a public event, your edits to the extracted fields are used to improve
+          future extraction. They are sent to the same AI model and summarized, together with other
+          users&apos; edits, into general guidance used for everyone&apos;s scans. Edits to private
+          events are not used for this.
         </p>
       </LegalSection>
 
@@ -56,10 +56,9 @@ export default function PrivacyPage() {
           the poster&apos;s internal account ID (not their name or email).
         </p>
         <p>
-          Private events are meant only for you and don&apos;t appear in other people&apos;s feeds or
-          search results. Flyer images are stored at public web addresses, though, so anyone who
-          has the link to an image can open it, even if the event is private. Please don&apos;t upload
-          anything sensitive.
+          Private events are visible only to you. Their flyer images are kept in private storage
+          and shown to you through links that expire after an hour. I run Herald, so I can access
+          stored data when I need to maintain it.
         </p>
       </LegalSection>
 

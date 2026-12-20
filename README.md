@@ -13,11 +13,22 @@ A small Cloudflare Worker in `keepalive/` requests the API every 10 minutes so t
 
 The flyer scanning pipeline runs a multi-stage deduplication check. The uploaded image is first checked using pHash to see if it is an identical or near-identical image to an existing event. If it passes, the LLM extracts the event fields and returns a structured result for the user to review. When the user presses save, a second check runs against other public events on the same date using weighted fuzzy scoring on title, organizer, and location similarity. A separate lightweight LLM call classifies the event into one or more tags from a fixed set.
 
-User corrections are stored in the corrections table when a user edits the extracted fields before saving. Rather than injecting all corrections into every future scan, they are periodically summarized into a correction_summaries table by a separate LLM call. This keeps the prompt size bounded as corrections scale.
+User corrections are stored in the corrections table when a user edits the extracted fields before saving a public event. Edits to private events are not recorded, because the summaries are shared across all users. Rather than injecting all corrections into every future scan, they are periodically summarized into a correction_summaries table by a separate LLM call. This keeps the prompt size bounded as corrections scale.
+
+Flyer images use two Supabase Storage buckets. `flyers` is public and holds images for public events. `flyers-private` is private and holds images for private events, which the API serves through signed URLs that expire after an hour. Every scan starts in `flyers-private/drafts` and moves to its final place when the event is saved. An hourly task in the backend deletes drafts older than 24 hours.
 
 Auth is handled by Supabase. The backend uses the service role key for all writes, which bypasses row-level security but requires an explicit user_id on every insert. The browser uses the anon key so that unauthenticated users cannot access private events. When the backend receives a request, it checks the user's token by asking Supabase directly through `supabase.auth.get_user(token)` so that it keeps the backend decoupled from whatever signing algorithm Supabase uses internally.
 
 The feed supports tag filtering via chips at the top, a debounced search bar for finding events by title, organizer, or description, and a Following section that surfaces events from organizers and tags the user has followed. Users can star events to mark them as interested, which populates a dedicated /interested page. Event owners can edit their events from the detail page. Events can also be added manually without a flyer through a form on the upload page.
+
+## Privacy tests
+
+`tests/test_privacy.py` runs the real API code against an in-memory stand-in for Supabase, and checks that one user can't reach another user's private events or images:
+
+```
+pip install -r requirements.txt pytest httpx
+python -m pytest tests
+```
 
 ## Eval and test data
 
