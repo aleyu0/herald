@@ -44,6 +44,8 @@ class FakeQuery:
     def select(self, *_, **__): return self
     def order(self, *_, **__): return self
     def insert(self, row): self.op = ("insert", row); return self
+    def upsert(self, rows, on_conflict): self.op = ("upsert", (rows, on_conflict.split(","))); return self
+    def in_(self, c, v): return self._where(lambda r: r.get(c) in v)
     def update(self, row): self.op = ("update", row); return self
     def delete(self): self.op = ("delete", None); return self
     def range(self, a, b): self.window = (a, b + 1); return self
@@ -61,6 +63,14 @@ class FakeQuery:
                    "created_at": datetime.now(timezone.utc).isoformat(), **values}
             self.rows.append(row)
             return SimpleNamespace(data=[dict(row)], count=1)
+        if op == "upsert":
+            for new in values[0]:
+                match = [r for r in self.rows if all(r.get(c) == new[c] for c in values[1])]
+                if match:
+                    match[0].update(new)
+                else:
+                    FakeQuery(self.rows).insert(new).execute()
+            return SimpleNamespace(data=values[0], count=len(values[0]))
         hits = [r for r in self.rows if all(f(r) for f in self.filters)]
         if self.window:
             hits = hits[slice(*self.window)]

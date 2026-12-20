@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -65,6 +66,7 @@ from db import (
 )
 from extract import classify_tags, extract_event_with_raw, process_correction_hint, summarize_corrections, llm_compare_events
 from dedup import check_duplicate, compute_phash
+from official import import_official_events
 
 load_dotenv()
 
@@ -478,6 +480,17 @@ def build_ics(event_record: dict) -> str:
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/internal/import-official")
+def import_official(request: Request) -> dict[str, int]:
+    """Sync official campus events. Called daily by the Worker in keepalive/."""
+    expected = os.getenv("IMPORT_SECRET", "")
+    provided = request.headers.get("X-Import-Secret", "")
+    if not expected or not secrets.compare_digest(provided.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Invalid import secret.")
+    return import_official_events()
+
 
 @app.post("/api/events/scan")
 def scan_event(

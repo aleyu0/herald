@@ -36,7 +36,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
 
   if (!event) notFound();
 
-  const isOwner = session?.user?.id === event.user_id;
+  const isOwner = !event.is_official && session?.user?.id === event.user_id;
 
   return (
     <main className="min-h-screen bg-herald-bg pb-24">
@@ -48,6 +48,11 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <h1 className="text-[1.8rem] text-herald-text">{event.title}</h1>
+              {event.is_official && (
+                <span className="text-xs text-herald-accent bg-herald-accent-soft px-2 py-0.5 rounded-full shrink-0 font-bold mt-2">
+                  Official
+                </span>
+              )}
               {!event.is_public && (
                 <span className="text-xs text-herald-muted bg-herald-surface-soft px-2 py-0.5 rounded-full shrink-0 font-medium mt-2">
                   Private
@@ -120,7 +125,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
                   rel="noopener noreferrer"
                   className="text-herald-accent hover:underline truncate"
                 >
-                  {event.url}
+                  {event.is_official ? "View on UCSD calendar" : event.url}
                 </a>
               </div>
             )}

@@ -26,6 +26,11 @@ export default function PrivacyPage() {
           <li>Events you star, and organizers and tags you follow.</li>
           <li>A record of each successful scan, used to apply the monthly scan limit.</li>
         </ul>
+        <p>
+          Public events are also imported from the UC San Diego campus calendar and marked
+          &ldquo;Official&rdquo;. Their images load directly from the calendar&apos;s image host, so
+          that host receives your IP address when you open one of these events.
+        </p>
       </LegalSection>
 
       <LegalSection title="How it's used">

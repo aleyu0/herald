@@ -17,6 +17,7 @@ type Event = {
   description?: string | null;
   tags?: string[] | null;
   is_public?: boolean;
+  is_official?: boolean;
 };
 
 export default function InterestedPage() {
@@ -94,6 +95,11 @@ export default function InterestedPage() {
                           </div>
                         )}
                       </div>
+                      {event.is_official && (
+                        <span className="text-xs text-herald-accent bg-herald-accent-soft px-2 py-0.5 rounded-full shrink-0 font-bold">
+                          Official
+                        </span>
+                      )}
                       {!event.is_public && (
                         <span className="text-xs text-herald-muted bg-herald-surface-soft px-2 py-0.5 rounded-full shrink-0 font-medium">
                           Private

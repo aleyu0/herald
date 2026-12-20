@@ -85,6 +85,8 @@ def remove_image(image_path: str | None) -> None:
     """Best-effort delete of a stored flyer image."""
     if not image_path:
         return
+    if image_path.startswith(("http://", "https://")) and f"/object/public/{PUBLIC_BUCKET}/" not in image_path:
+        return  # hotlinked from the campus calendar, not ours to delete
     bucket, path = image_location(image_path)
     try:
         get_client().storage.from_(bucket).remove([path])
@@ -419,6 +421,67 @@ def search_events(query: str, user_id: str | None = None) -> list[dict[str, Any]
             if can_view_event(row, user_id): # type: ignore
                 results[row["id"]] = row # type: ignore
     return list(results.values())
+
+
+# ---------------------------------------------------------------------------
+# Official events (see official.py)
+# ---------------------------------------------------------------------------
+
+BATCH_SIZE = 100  # keeps request URLs and bodies small
+
+
+def get_official_events(source: str, external_ids: list[str]) -> list[dict[str, Any]]:
+    """Return imported events by external ID, including soft-deleted ones."""
+    rows: list[dict[str, Any]] = []
+    for i in range(0, len(external_ids), BATCH_SIZE):
+        response = (
+            get_client().table("events")
+            .select("*")
+            .eq("source", source)
+            .in_("external_id", external_ids[i:i + BATCH_SIZE])
+            .execute()
+        )
+        rows.extend(response.data) # type: ignore
+    return rows
+
+
+def list_upcoming_official_events(source: str, from_date: str) -> list[dict[str, Any]]:
+    """Return non-deleted imported events on or after a date."""
+    rows: list[dict[str, Any]] = []
+    page_size = 1000  # Supabase's default cap on rows per request
+    while True:
+        response = (
+            get_client().table("events")
+            .select("id, external_id, date_resolved, time_start")
+            .eq("source", source)
+            .is_("deleted_at", "null")
+            .gte("date_resolved", from_date)
+            .order("id")
+            .range(len(rows), len(rows) + page_size - 1)
+            .execute()
+        )
+        rows.extend(response.data) # type: ignore
+        if len(response.data) < page_size:
+            return rows
+
+
+def upsert_official_events(rows: list[dict[str, Any]]) -> None:
+    """Insert imported events, or overwrite the ones already stored."""
+    for i in range(0, len(rows), BATCH_SIZE):
+        get_client().table("events").upsert(
+            rows[i:i + BATCH_SIZE], on_conflict="source,external_id"
+        ).execute()
+
+
+def soft_delete_official_events(event_ids: list[int]) -> None:
+    """Hide imported events. Stars survive if an event comes back."""
+    for i in range(0, len(event_ids), BATCH_SIZE):
+        (
+            get_client().table("events")
+            .update({"deleted_at": utcnow_iso()})
+            .in_("id", event_ids[i:i + BATCH_SIZE])
+            .execute()
+        )
 
 
 # ---------------------------------------------------------------------------
