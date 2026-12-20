@@ -245,7 +245,7 @@ def extract_event_with_raw(
 
     response = client.chat.completions.create(
         model=model,
-        max_tokens=1024,  # Anthropic requires an explicit cap
+        max_tokens=4096,  # includes thinking tokens, which are on by default
         messages=[
             {"role": "system", "content": system_prompt},
             {
@@ -297,7 +297,7 @@ def classify_tags(event: dict, model: str) -> list[str]:
     client = load_client()
     response = client.chat.completions.create(
         model=model,
-        max_tokens=50,
+        max_tokens=1024,  # includes thinking tokens
         messages=[
             {
                 "role": "system",
@@ -369,7 +369,7 @@ def process_correction_hint(
 
     response = client.chat.completions.create(
         model=model,
-        max_tokens=80,
+        max_tokens=1024,  # includes thinking tokens
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -411,7 +411,7 @@ def summarize_corrections(corrections: list[dict], model: str, existing_summarie
     client = load_client()
     response = client.chat.completions.create(
         model=model,
-        max_tokens=600,
+        max_tokens=2048,  # includes thinking tokens
         messages=[
             {
                 "role": "system",
@@ -460,7 +460,7 @@ def llm_compare_events(extracted: dict, candidate: dict, model: str) -> bool:
     client = load_client()
     response = client.chat.completions.create(
         model=model,
-        max_tokens=10,
+        max_tokens=1024,  # includes thinking tokens
         messages=[
             {
                 "role": "system",
@@ -488,7 +488,7 @@ def llm_compare_events(extracted: dict, candidate: dict, model: str) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Extract event data from a poster image.")
     parser.add_argument("--file", help="Path to the input image.")
-    parser.add_argument("--model", default="anthropic/claude-haiku-5-5", help="Model name to use.")
+    parser.add_argument("--model", default="anthropic/claude-haiku-5.5", help="Model name to use.")
     parser.add_argument("--eval", action="store_true", help="Run evaluation mode.")
     parser.add_argument("--dataset", help="Path to the eval dataset.")
     parser.add_argument("--ids", nargs="*", type=int, help="Optional subset of eval ids.")

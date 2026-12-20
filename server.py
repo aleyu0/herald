@@ -63,7 +63,7 @@ load_dotenv()
 # Models are chosen server-side only (never from client input) so a public demo
 # can't be pointed at a more expensive model. Names use Cloudflare AI Gateway's
 # "<provider>/<model>" format and are overridable via env.
-DEFAULT_MODEL = os.getenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
+DEFAULT_MODEL = os.getenv("LLM_MODEL", "anthropic/claude-haiku-5.5")
 CLASSIFICATION_MODEL = os.getenv("LLM_CLASSIFY_MODEL", DEFAULT_MODEL)
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 PACIFIC_TZID = "America/Los_Angeles"
@@ -476,7 +476,7 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 @app.post("/api/events/scan")
-async def scan_event(
+def scan_event(
     user: CurrentUser,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -492,7 +492,7 @@ async def scan_event(
         )
 
     absolute_image_path, image_public_url = save_uploaded_file(file)
-    await file.close()
+    file.file.close()
 
     image_hash = compute_phash(absolute_image_path)
     phash_match = find_event_by_phash(image_hash)
@@ -762,7 +762,7 @@ class ClassifyTagsRequest(BaseModel):
 
 
 @app.post("/api/events/classify-tags")
-def classify_tags_endpoint(payload: ClassifyTagsRequest, user: OptionalUser) -> dict:
+def classify_tags_endpoint(payload: ClassifyTagsRequest, user: CurrentUser) -> dict:
     event = payload.model_dump()
     tags = classify_tags(event, CLASSIFICATION_MODEL)
     return {"tags": tags}

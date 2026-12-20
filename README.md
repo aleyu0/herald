@@ -7,7 +7,7 @@ Herald is a multi-user event discovery platform for UCSD. Users can upload or ta
 
 ## How it works
 
-The frontend is built with Next.js and deployed on Vercel. The backend is a FastAPI server running on a DigitalOcean droplet behind Nginx. Supabase handles the database, authentication, and image storage.
+The frontend is built with Next.js and deployed on Vercel. The backend is a FastAPI server running on Render, built from the `Dockerfile` in the repo root. Supabase handles the database, authentication, and image storage. LLM calls go through Cloudflare AI Gateway, which holds the provider key, so the backend only needs a Cloudflare API token.
 
 The flyer scanning pipeline runs a multi-stage deduplication check. The uploaded image is first checked using pHash to see if it is an identical or near-identical image to an existing event. If it passes, the LLM extracts the event fields and returns a structured result for the user to review. When the user presses save, a second check runs against other public events on the same date using weighted fuzzy scoring on title, organizer, and location similarity. A separate lightweight LLM call classifies the event into one or more tags from a fixed set.
 
