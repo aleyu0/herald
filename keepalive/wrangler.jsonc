@@ -9,7 +9,7 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
     // Replace with your Render URL before deploying
-    "HERALD_API_URL": "https://YOUR-SERVICE.onrender.com"
+    "HERALD_API_URL": "https://herald-42yh.onrender.com"
   },
   // Keeps the Worker's logs viewable in the dashboard
   "observability": { "enabled": true }
