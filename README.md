@@ -9,6 +9,8 @@ Herald is a multi-user event discovery platform for UCSD. Users can upload or ta
 
 The frontend is built with Next.js and deployed on Vercel. The backend is a FastAPI server running on Render, built from the `Dockerfile` in the repo root. Supabase handles the database, authentication, and image storage. LLM calls go through Cloudflare AI Gateway, which holds the provider key, so the backend only needs a Cloudflare API token.
 
+A small Cloudflare Worker in `keepalive/` requests the API every 10 minutes so that Render's free plan doesn't put the backend to sleep. Render gives each workspace 750 free instance hours a month, and running nonstop uses up to 744, so this only fits if Herald is the only free Render service in the workspace.
+
 The flyer scanning pipeline runs a multi-stage deduplication check. The uploaded image is first checked using pHash to see if it is an identical or near-identical image to an existing event. If it passes, the LLM extracts the event fields and returns a structured result for the user to review. When the user presses save, a second check runs against other public events on the same date using weighted fuzzy scoring on title, organizer, and location similarity. A separate lightweight LLM call classifies the event into one or more tags from a fixed set.
 
 User corrections are stored in the corrections table when a user edits the extracted fields before saving. Rather than injecting all corrections into every future scan, they are periodically summarized into a correction_summaries table by a separate LLM call. This keeps the prompt size bounded as corrections scale.
